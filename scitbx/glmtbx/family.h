@@ -12,9 +12,15 @@
 #define SCITBX_GLMTBX_FAMILY_H
 
 #include <boost/math/distributions/poisson.hpp>
+#include <boost/math/policies/policy.hpp>
+#include <boost/math/special_functions/gamma.hpp>
 #include <cmath>
 
 namespace scitbx { namespace glmtbx {
+
+  // exp48: special functions in double precision
+  typedef boost::math::policies::policy<
+    boost::math::policies::promote_double<false> > no_promote_policy;
 
   /**
    * Define some functions needed to do a poisson GLM
@@ -99,7 +105,10 @@ namespace scitbx { namespace glmtbx {
       if (value < 0) {
         return 0;
       }
-      return std::exp(value * std::log(mean) - mean - boost::math::lgamma(value+1));
+      // exp48: evaluated in double (boost promotes double to long double by
+      // default, which runs on the x87 unit)
+      return std::exp(value * std::log(mean) - mean
+                      - boost::math::lgamma(value+1, no_promote_policy()));
     }
 
     /**
@@ -119,7 +128,7 @@ namespace scitbx { namespace glmtbx {
       if (value < 0) {
         return 0;
       }
-      return boost::math::gamma_q(std::floor(value+1), mean);
+      return boost::math::gamma_q(std::floor(value+1), mean, no_promote_policy());
     }
 
   };
