@@ -319,7 +319,14 @@ public:
   friend
   dense_vector operator*(dense_vector_const_ref const &u, matrix const &a) {
     dense_vector result(a.n_cols(), af::init_functor_null<value_type>());
-    for(index_type j=0; j < a.n_cols(); ++j) result[j] = u*a.col(j);
+    // exp48: columns are independent (each thread compacts and reads only its
+    // own columns), so the result is identical to the serial loop.
+    long n = (long)a.n_cols();
+#if defined(_OPENMP)
+    bool par = n > 1 && a.non_zeroes() > 200000 && scitbx::omp_fork_safe();
+#pragma omp parallel for schedule(dynamic, 1) if (par)
+#endif
+    for (long j = 0; j < n; ++j) result[j] = u*a.col(j);
     return result;
   }
 
