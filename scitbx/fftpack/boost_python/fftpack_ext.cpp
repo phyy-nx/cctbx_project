@@ -1,4 +1,5 @@
 #include <scitbx/array_family/boost_python/flex_fwd.h>
+#include <scitbx/omp_fork_guard.h>
 
 #include <scitbx/error.h>
 #include <scitbx/fftpack/gridding.h>
@@ -425,7 +426,7 @@ namespace scitbx { namespace fftpack { namespace {
       af::init_functor_null<double>());
     double* a = result.begin();
     long n = static_cast<long>(result.size());
-    #pragma omp parallel for schedule(static)
+    #pragma omp parallel for schedule(static) if(scitbx::omp_fork_safe())
     for(long i=0;i<n;i++) a[i] = 0.;
     return result;
   }

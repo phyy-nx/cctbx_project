@@ -4,6 +4,11 @@
 #include <scitbx/indexed_value.h>
 #include <scitbx/array_family/shared.h>
 #include <scitbx/error.h>
+#include <scitbx/omp_fork_guard.h>
+#include <algorithm>
+#if defined(_OPENMP) && defined(__GLIBCXX__)
+#include <parallel/algorithm>
+#endif
 
 namespace scitbx { namespace af {
 
@@ -45,7 +50,17 @@ namespace scitbx { namespace af {
       for(std::size_t i=0;i<data.size();i++) {
         ivalues.push_back(ivalue_type(i, data[i]));
       }
+#if defined(_OPENMP) && defined(__GLIBCXX__)
+      // exp48: the parallel multiway mergesort is stable, so the permutation
+      // is the same as std::stable_sort's
+      if (data.size() >= 100000 && scitbx::omp_fork_safe()) {
+        __gnu_parallel::stable_sort(ivalues.begin(), ivalues.end());
+      } else {
+        std::stable_sort(ivalues.begin(), ivalues.end());
+      }
+#else
       std::stable_sort(ivalues.begin(), ivalues.end());
+#endif
       for(std::size_t i=0;i<data.size();i++) {
         result.push_back(ivalues[i].index);
       }

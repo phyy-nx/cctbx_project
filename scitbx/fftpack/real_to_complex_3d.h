@@ -2,6 +2,7 @@
 #define SCITBX_FFTPACK_REAL_TO_COMPLEX_3D_H
 
 #include <scitbx/fftpack/complex_to_complex.h>
+#include <scitbx/omp_fork_guard.h>
 #include <scitbx/fftpack/real_to_complex.h>
 #include <omptbx/omp_or_stubs.h>
 
@@ -171,7 +172,7 @@ namespace scitbx { namespace fftpack {
     scitbx::auto_array<real_type> seq_and_scratch;
     if (omp_in_parallel() == 0) omp_set_dynamic(0);
 #if !defined(SCITBX_FFTPACK_REAL_TO_COMPLEX_3D_NO_PRAGMA_OMP)
-    #pragma omp parallel
+    #pragma omp parallel if(scitbx::omp_fork_safe())
 #endif
     {
       int num_threads = omp_get_num_threads();
@@ -248,7 +249,7 @@ namespace scitbx { namespace fftpack {
     scitbx::auto_array<real_type> seq_and_scratch;
     if (omp_in_parallel() == 0) omp_set_dynamic(0);
 #if !defined(SCITBX_FFTPACK_REAL_TO_COMPLEX_3D_NO_PRAGMA_OMP)
-    #pragma omp parallel
+    #pragma omp parallel if(scitbx::omp_fork_safe())
 #endif
     {
       int num_threads = omp_get_num_threads();

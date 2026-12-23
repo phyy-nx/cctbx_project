@@ -3,6 +3,7 @@
 #define MMTBX_SCALING_ABSOLUTE_SCALING_H
 
 #include <scitbx/constants.h>
+#include <scitbx/omp_fork_guard.h>
 #include <cmath>
 #include <cstdio>
 #include <iostream>
@@ -464,7 +465,7 @@ namespace absolute_scaling{
 
     // exp48: independent terms summed in parallel (order not fixed)
 #if defined(_OPENMP)
-#pragma omp parallel for reduction(+:result) schedule(static) if(n_data_points > 20000)
+#pragma omp parallel for reduction(+:result) schedule(static) if(n_data_points > 20000 && scitbx::omp_fork_safe())
 #endif
     for (long i=0; i<n_data_points; i++){
       f_t d_star_sq = uc.d_star_sq(hkl[i]);
@@ -666,7 +667,7 @@ namespace absolute_scaling{
     f_t const pp = scitbx::constants::pi*scitbx::constants::pi*V_star;
     f_t r0=0, r1=0, r2=0, r3=0, r4=0, r5=0, r6=0;
 #if defined(_OPENMP)
-#pragma omp parallel for reduction(+:r0,r1,r2,r3,r4,r5,r6) schedule(static) if(n_data_points > 20000)
+#pragma omp parallel for reduction(+:r0,r1,r2,r3,r4,r5,r6) schedule(static) if(n_data_points > 20000 && scitbx::omp_fork_safe())
 #endif
     for (long i=0; i<n_data_points; i++){
       f_t d_star_sq = uc.d_star_sq(hkl[i]);

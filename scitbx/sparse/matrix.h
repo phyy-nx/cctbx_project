@@ -11,6 +11,7 @@
 #include <scitbx/array_family/accessors/mat_grid.h>
 #include <scitbx/matrix/matrix_vector_operations.h>
 #include <scitbx/sparse/vector.h>
+#include <scitbx/omp_fork_guard.h>
 #if defined(_OPENMP)
 #include <omp.h>
 #endif
@@ -685,7 +686,8 @@ public:
     int n_threads = 1;
 #if defined(_OPENMP)
     // worth it when there are many products per triangle element
-    if (double(nnz_total_products_estimate()) > 4.0*n_tri && n_rows() > 4096) {
+    if (double(nnz_total_products_estimate()) > 4.0*n_tri && n_rows() > 4096
+        && scitbx::omp_fork_safe()) {
       n_threads = std::min<int>(omp_get_max_threads(),
                                 int(n_rows()/2048));
     }
