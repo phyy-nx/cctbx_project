@@ -6,6 +6,7 @@ redundant observations.
 from __future__ import absolute_import, division, print_function
 
 import six
+import os
 import sys
 from math import sqrt
 from six.moves import cStringIO as StringIO
@@ -207,7 +208,11 @@ class merging_stats(object):
       cc_one_half_method='half_dataset',
       anomalous_probability_plot=False,
       anomalous_probability_plot_expected_delta=0.9,
+      prepared=None,
       ):
+    """prepared (exp48): optional (anomalous, non-anomalous) copies of the
+    positive-sigma subset of array, already mapped to the asu and sorted by
+    packed indices, as built by _prepared_arrays."""
     import cctbx.miller
     assert cc_one_half_method in ('half_dataset', 'sigma_tau')
     self.cc_one_half_method = cc_one_half_method
@@ -219,8 +224,11 @@ class merging_stats(object):
     array = array.select(positive_sel)
     # calculate CC(anom) first, because the default behavior is to switch to
     # non-anomalous data for the rest of the analyses
-    anom_sorted = array.customized_copy(anomalous_flag=True).map_to_asu()
-    anom_sorted = anom_sorted.sort("packed_indices")
+    if prepared is not None:
+      anom_sorted = prepared[0]
+    else:
+      anom_sorted = array.customized_copy(anomalous_flag=True).map_to_asu()
+      anom_sorted = anom_sorted.sort("packed_indices")
     self.cc_anom, n_anom_pairs = anom_sorted.half_dataset_anomalous_correlation(
       return_n_pairs=True, presorted=True)
     self.cc_anom_significance = None
@@ -231,6 +239,8 @@ class merging_stats(object):
       self.r_anom = None
     if anomalous:
       array = anom_sorted
+    elif prepared is not None:
+      array = prepared[1]
     else:
       array = array.customized_copy(anomalous_flag=False).map_to_asu()
       array = array.sort("packed_indices")
@@ -520,6 +530,100 @@ class merging_stats(object):
       print(prefix+"  intercept: %5.3f" % self.anom_probability_plot_expected_delta.intercept, file=out)
       print(prefix+"  n_pairs:   %d" % self.anom_probability_plot_expected_delta.n_pairs, file=out)
 
+# exp48: parallel merging statistics -----------------------------------------
+_parallel_state = None
+
+class _SortedAsuArrays(object):
+  """The positive-sigma observations mapped to the asu (anomalous and
+  non-anomalous) and stably sorted by packed indices, once, then grouped by
+  resolution bin keeping that order. A subset taken from these in sorted
+  order equals mapping and sorting the subset itself: map_to_asu acts on each
+  reflection alone, and a stable sort on (h,k,l) keeps the original order
+  among equal keys."""
+
+  def __init__(self, i_obs, anomalous=False):
+    import numpy as np
+    positive = (i_obs.sigmas() > 0).as_numpy_array()
+    binner = i_obs.binner()
+    bin_of_row = None
+    if binner is not None:
+      bin_of_row = binner.bin_indices().as_numpy_array()
+    self.views = []
+    for anomalous_flag in (True, False):
+      if anomalous and not anomalous_flag:
+        # merging_stats(anomalous=True) uses only the anomalous view
+        self.views.append((None, None, None))
+        continue
+      a = i_obs.customized_copy(anomalous_flag=anomalous_flag).map_to_asu()
+      perm = a.sort_permutation(by_value="packed_indices").as_numpy_array()
+      rows = perm[positive[perm]]  # positive rows, in sorted order
+      overall = a.select(flex.size_t(rows))
+      by_bin = None
+      offsets = None
+      if bin_of_row is not None:
+        b = bin_of_row[rows]
+        order = np.argsort(b, kind="stable")
+        by_bin = overall.select(flex.size_t(order))
+        counts = np.bincount(b, minlength=binner.n_bins_all())
+        offsets = np.concatenate([[0], np.cumsum(counts)])
+      self.views.append((overall, by_bin, offsets))
+
+  def subset(self, bin=None):
+    """bin: a binner bin number, or None for all observations."""
+    result = []
+    for overall, by_bin, offsets in self.views:
+      if overall is None:
+        result.append(None)
+      elif bin is None:
+        result.append(overall)
+      else:
+        i0, i1 = int(offsets[bin]), int(offsets[bin + 1])
+        result.append(by_bin.select(flex.size_t_range(i0, i1)))
+    return tuple(result)
+
+def _merging_stats_task(k):
+  i_obs, overall_d_max_min, kw, prep = _parallel_state
+  if k == 0:
+    return merging_stats(i_obs, d_max_min=overall_d_max_min,
+      anomalous_probability_plot=True, prepared=prep.subset(None), **kw)
+  bin = list(i_obs.binner().range_used())[k - 1]
+  sele_unmerged = i_obs.binner().array_indices(bin)
+  return merging_stats(i_obs.select(sele_unmerged),
+    d_max_min=i_obs.binner().bin_d_range(bin),
+    prepared=prep.subset(bin), **kw)
+
+def _parallel_merging_stats(i_obs, overall_d_max_min, kw, prep,
+    min_size=100000):
+  """Overall + per-bin merging_stats in forked processes, or None to run
+  serially (small arrays, one CPU, daemonic process, no fork, or
+  IOTBX_MERGING_STATS_NPROC=1)."""
+  global _parallel_state
+  import multiprocessing
+  if i_obs.size() < min_size or kw.get("debug"):
+    return None
+  try:
+    nproc = len(os.sched_getaffinity(0))
+  except AttributeError:
+    nproc = multiprocessing.cpu_count()
+  env = os.environ.get("IOTBX_MERGING_STATS_NPROC")
+  if env:
+    nproc = int(env)
+  n_tasks = 1 + len(list(i_obs.binner().range_used()))
+  nproc = min(nproc, n_tasks)
+  if nproc < 2 or multiprocessing.current_process().daemon:
+    return None
+  try:
+    ctx = multiprocessing.get_context("fork")
+  except ValueError:
+    return None
+  _parallel_state = (i_obs, overall_d_max_min, kw, prep)
+  try:
+    with ctx.Pool(nproc) as pool:
+      # largest first: the overall statistics take as long as all bins
+      return pool.map(_merging_stats_task, range(n_tasks), chunksize=1)
+  finally:
+    _parallel_state = None
+
 class dataset_statistics(object):
   """
   Container for overall and by-shell merging statistics, plus a table_data
@@ -605,17 +709,25 @@ class dataset_statistics(object):
         i_obs.setup_binner_counting_sorted(
           n_bins=n_bins, reflections_per_bin=reflections_per_bin
         )
-    self.overall = merging_stats(i_obs,
-      d_max_min=overall_d_max_min,
-      model_arrays=model_arrays,
+    kw = dict(model_arrays=model_arrays,
       anomalous=anomalous,
       debug=debug,
       sigma_filtering=sigma_filtering,
       use_internal_variance=use_internal_variance,
       cc_one_half_significance_level=cc_one_half_significance_level,
-      cc_one_half_method=cc_one_half_method,
-      anomalous_probability_plot=True,
-    )
+      cc_one_half_method=cc_one_half_method)
+    # exp48: the overall and per-bin statistics are independent; compute them
+    # in forked worker processes for large arrays.
+    prep = _SortedAsuArrays(i_obs, anomalous=anomalous)
+    bin_results = _parallel_merging_stats(i_obs, overall_d_max_min, kw, prep)
+    if bin_results is not None:
+      self.overall = bin_results[0]
+    else:
+      self.overall = merging_stats(i_obs,
+        d_max_min=overall_d_max_min,
+        anomalous_probability_plot=True,
+        prepared=prep.subset(None),
+        **kw)
     self.bins = []
     title = "Intensity merging statistics"
     column_labels = ["1/d**2","N(obs)","N(unique)","Multiplicity","Completeness",
@@ -642,17 +754,15 @@ class dataset_statistics(object):
       graph_columns=graph_columns,
       x_is_inverse_d_min=True,
       force_exact_x_labels=True)
-    for bin in i_obs.binner().range_used():
-      sele_unmerged = i_obs.binner().array_indices(bin)
-      bin_stats = merging_stats(i_obs.select(sele_unmerged),
-        d_max_min=i_obs.binner().bin_d_range(bin),
-        model_arrays=model_arrays,
-        anomalous=anomalous,
-        debug=debug,
-        sigma_filtering=sigma_filtering,
-        use_internal_variance=use_internal_variance,
-        cc_one_half_significance_level=cc_one_half_significance_level,
-        cc_one_half_method=cc_one_half_method)
+    for k, bin in enumerate(i_obs.binner().range_used()):
+      if bin_results is not None:
+        bin_stats = bin_results[k + 1]
+      else:
+        sele_unmerged = i_obs.binner().array_indices(bin)
+        bin_stats = merging_stats(i_obs.select(sele_unmerged),
+          d_max_min=i_obs.binner().bin_d_range(bin),
+          prepared=prep.subset(bin),
+          **kw)
       self.bins.append(bin_stats)
       self.table.add_row(bin_stats.table_data())
 
