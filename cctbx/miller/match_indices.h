@@ -5,9 +5,24 @@
 #include <cctbx/miller.h>
 #include <map>
 
+#include <unordered_map>
+#include <cstdint>
+
 namespace cctbx { namespace miller {
 
-  typedef std::map<index<>, std::size_t, fast_less_than<> > lookup_map_type;
+  // exp48: hash map instead of std::map (only insert/find/size are used)
+  struct index_hash {
+    std::size_t operator()(index<> const& h) const {
+      std::uint64_t k = ((std::uint64_t)(std::uint32_t)(h[0] & 0x1fffff) << 42)
+                      ^ ((std::uint64_t)(std::uint32_t)(h[1] & 0x1fffff) << 21)
+                      ^ (std::uint64_t)(std::uint32_t)(h[2] & 0x1fffff);
+      k ^= k >> 33;
+      k *= 0xff51afd7ed558ccdULL;
+      k ^= k >> 33;
+      return (std::size_t)k;
+    }
+  };
+  typedef std::unordered_map<index<>, std::size_t, index_hash> lookup_map_type;
 
   class match_indices
   {

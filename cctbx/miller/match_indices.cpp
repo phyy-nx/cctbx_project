@@ -14,6 +14,7 @@ namespace cctbx { namespace miller {
 
     miller_indices_[0] = miller_indices_0;
 
+    lookup_map_.reserve(miller_indices_[0].size());
     for(std::size_t i=0;i<miller_indices_[0].size();i++) {
       lookup_map_[miller_indices_[0][i]] = i;
     }
@@ -35,6 +36,7 @@ namespace cctbx { namespace miller {
       }
       return;
     }
+    lookup_map_.reserve(miller_indices_[1].size());
     for(std::size_t i=0;i<miller_indices_[1].size();i++) {
       lookup_map_[miller_indices_[1][i]] = i;
     }
