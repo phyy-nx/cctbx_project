@@ -459,16 +459,18 @@ namespace absolute_scaling{
 
     typedef FloatType f_t;
     f_t result = 0.0;
-    f_t tmp=0.0;
-    f_t d_star_sq=0.0;
 
-    unsigned n_data_points = hkl.size();
+    long n_data_points = hkl.size();
 
-    for (unsigned i=0; i<n_data_points; i++){
-      d_star_sq = uc.d_star_sq(hkl[i]);
+    // exp48: independent terms summed in parallel (order not fixed)
+#if defined(_OPENMP)
+#pragma omp parallel for reduction(+:result) schedule(static) if(n_data_points > 20000)
+#endif
+    for (long i=0; i<n_data_points; i++){
+      f_t d_star_sq = uc.d_star_sq(hkl[i]);
       if (d_star_sq > d_star_sq_low_limit){
         if (d_star_sq < d_star_sq_high_limit){
-          tmp = wilson_single_nll_aniso( hkl[i],
+          f_t tmp = wilson_single_nll_aniso( hkl[i],
                                          f_obs[i],
                                          sigma_f_obs[i],
                                          epsilon[i],
@@ -657,43 +659,43 @@ namespace absolute_scaling{
     SCITBX_ASSERT ( hkl.size() == centric.size() );
 
     typedef FloatType f_t;
-
-    scitbx::af::shared<FloatType> tmp(7,0);
-    scitbx::af::shared<FloatType> result(7,0);
-
-    f_t d_star_sq=0.25;
-
-    unsigned n_data_points = hkl.size();
-
-
-
-
-    for (unsigned i=0; i<n_data_points; i++){
-
-      d_star_sq = uc.d_star_sq(hkl[i]);
-
-      if (d_star_sq > d_star_sq_low_limit){
-        if (d_star_sq < d_star_sq_high_limit){
-          tmp = wilson_single_nll_aniso_gradient( hkl[i],
-                                                  f_obs[i],
-                                                  sigma_f_obs[i],
-                                                  epsilon[i],
-                                                  sig_sq[i],
-                                                  gamma[i],
-                                                  centric[i],
-                                                  p_scale,
-                                                  uc,
-                                                  U);
-          result[0] += tmp[0];
-          result[1] += tmp[1];
-          result[2] += tmp[2];
-          result[3] += tmp[3];
-          result[4] += tmp[4];
-          result[5] += tmp[5];
-          result[6] += tmp[6];
+    long n_data_points = hkl.size();
+    // exp48: wilson_single_nll_aniso_gradient inlined without its heap array
+    // and per-call pow(); terms summed in parallel (order not fixed)
+    f_t const V_star = std::pow(1.0/(uc.volume()), 2.0/3.0);
+    f_t const pp = scitbx::constants::pi*scitbx::constants::pi*V_star;
+    f_t r0=0, r1=0, r2=0, r3=0, r4=0, r5=0, r6=0;
+#if defined(_OPENMP)
+#pragma omp parallel for reduction(+:r0,r1,r2,r3,r4,r5,r6) schedule(static) if(n_data_points > 20000)
+#endif
+    for (long i=0; i<n_data_points; i++){
+      f_t d_star_sq = uc.d_star_sq(hkl[i]);
+      if (!(d_star_sq > d_star_sq_low_limit && d_star_sq < d_star_sq_high_limit)) continue;
+      cctbx::miller::index<> const& h = hkl[i];
+      f_t k = wilson_get_aniso_scale(h, p_scale, V_star, U);
+      f_t sfo2 = sigma_f_obs[i]*sigma_f_obs[i];
+      f_t fo2 = f_obs[i]*f_obs[i];
+      f_t C = epsilon[i]*sig_sq[i]*(1+gamma[i])+k*k*sfo2;
+      f_t grad_k = 0;
+      if (!(k>1.e+50 || C>1.e+50 || C<1.e-50 || k<1.e-50)) {
+        if (centric[i]) {
+          grad_k = -fo2*k*k*k*sfo2/(C*C) + fo2*k/C + k*sfo2/C;
+        } else {
+          grad_k = -(1.0)/(k) - 2.0*fo2*k*k*k*sfo2/(C*C) + 2.0*fo2*k/C + 2.0*k*sfo2/C;
         }
       }
+      f_t kg = k*grad_k;
+      r0 += -kg;
+      r1 += 2.0*pp*h[0]*h[0]*kg;
+      r2 += 2.0*pp*h[1]*h[1]*kg;
+      r3 += 2.0*pp*h[2]*h[2]*kg;
+      r4 += 4.0*pp*h[0]*h[1]*kg;
+      r5 += 4.0*pp*h[0]*h[2]*kg;
+      r6 += 4.0*pp*h[1]*h[2]*kg;
     }
+    scitbx::af::shared<FloatType> result(7,0);
+    result[0]=r0; result[1]=r1; result[2]=r2; result[3]=r3;
+    result[4]=r4; result[5]=r5; result[6]=r6;
     return(result);
   }
 

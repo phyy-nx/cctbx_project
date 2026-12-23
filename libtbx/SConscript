@@ -843,6 +843,9 @@ int main() {
         env_etc.ccflags_base.append("-ffast-math")
         # -ffast-math changes scitbx/lbfgs/tst_lbfgs_fem.py behavior in Xcode 11.4
         # minimization steps may be different than fortran standard
+      if os.environ.get("LIBTBX_MARCH"):
+        # exp48: build for a given CPU, e.g. LIBTBX_MARCH=znver4
+        env_etc.ccflags_base.append("-march=" + os.environ["LIBTBX_MARCH"])
       env_etc.cxxflags_base = []
       env_etc.shlinkflags = ['-shared']
       env_etc.shlinkflags_bpl = env_etc.shlinkflags
