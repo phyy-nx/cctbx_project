@@ -11,6 +11,9 @@
 #include <scitbx/array_family/accessors/mat_grid.h>
 #include <scitbx/matrix/matrix_vector_operations.h>
 #include <scitbx/sparse/vector.h>
+#if defined(_OPENMP)
+#include <omp.h>
+#endif
 #include <scitbx/sparse/util.h>
 #include <scitbx/sparse/operators.h>
 
@@ -531,6 +534,13 @@ public:
     return result;
   }
 
+  /// Rough number of products in A^T W A: n_rows * (mean non-zeroes per row)^2 / 2
+  double nnz_total_products_estimate() const {
+    double nnz = double(non_zeroes());
+    double m = std::max<double>(1, n_rows());
+    return m * (nnz/m) * (nnz/m) / 2;
+  }
+
   /// The upper triangle of A^T W A, packed by rows, where W is a diagonal
   /// matrix
   /** Each element has the same value as in
@@ -561,97 +571,148 @@ public:
     auto row_start = [](index_type i, index_type m) -> index_type {
       return af::packed_u_accessor(m)(i, 0);
     };
-    std::vector<const_row_iterator> next_in_col;
-    next_in_col.reserve(n);
-    for (index_type j=0; j<n; ++j) next_in_col.push_back(col(j).begin());
-
-    // Bounding the non-zeroes and the slots of a chunk limits how much of the
-    // cache the copy takes; small matrices allocate little
-    index_type nnz = non_zeroes();
-    index_type slots = std::min<index_type>(
-      65536, std::max<index_type>(4096, nnz));
-    index_type mean_row_nnz = 1 + nnz/std::max<index_type>(1, n_rows());
-    index_type chunk = std::max<index_type>(1, std::min<index_type>(
-      n_rows(), std::min<index_type>(slots/n, 4096/mean_row_nnz)));
-    std::vector<index_type> row_nnz(chunk), row_cols(chunk*n);
-    std::vector<value_type> row_vals(chunk*n), run_block;
-
-    // Step 1: row r of the chunk has row_nnz[r] non-zeroes, whose columns
-    // and values are at row_cols and row_vals from r*n on
-    auto copy_rows_of_chunk = [&](index_type k0, index_type k1) {
-      std::fill(row_nnz.begin(), row_nnz.end(), 0);
+    // exp48: rows are split into contiguous ranges accumulated in parallel,
+    // each into its own triangle, then summed (summation order differs from
+    // the serial loop in the last bits)
+    auto accumulate = [&](index_type row_begin, index_type row_end,
+                          value_type *result_begin) {
+      std::vector<const_row_iterator> next_in_col;
+      next_in_col.reserve(n);
       for (index_type j=0; j<n; ++j) {
-        const_row_iterator &p = next_in_col[j];
-        const_row_iterator end = col(j).end();
-        for (; p != end && p.index() < k1; ++p) {
-          index_type r = p.index() - k0;
-          index_type slot = r*n + row_nnz[r]++;
-          row_cols[slot] = j;
-          row_vals[slot] = *p;
+        // first non-zero of column j at or after row_begin
+        const_row_iterator p = col(j).begin(), e = col(j).end();
+        if (row_begin > 0) {
+          index_type lo = 0, hi = index_type(e - p);
+          while (lo < hi) {
+            index_type mid = (lo + hi) / 2;
+            if ((p + mid).index() < row_begin) lo = mid + 1; else hi = mid;
+          }
+          p += lo;
         }
+        next_in_col.push_back(p);
       }
-    };
 
-    for (index_type k0=0; k0<n_rows(); k0+=chunk) {
-      index_type k1 = std::min(k0 + chunk, n_rows());
-      index_type chunk_rows = k1 - k0;
-      copy_rows_of_chunk(k0, k1);
+      // Bounding the non-zeroes and the slots of a chunk limits how much of the
+      // cache the copy takes; small matrices allocate little
+      index_type nnz = non_zeroes();
+      index_type n_rows_here = row_end - row_begin;
+      index_type slots = std::min<index_type>(
+        65536, std::max<index_type>(4096, nnz));
+      index_type mean_row_nnz = 1 + nnz/std::max<index_type>(1, n_rows());
+      index_type chunk = std::max<index_type>(1, std::min<index_type>(
+        n_rows_here, std::min<index_type>(slots/n, 4096/mean_row_nnz)));
+      std::vector<index_type> row_nnz(chunk), row_cols(chunk*n);
+      std::vector<value_type> row_vals(chunk*n), run_block;
 
-      // Step 2: rows [run_begin, run_end) of the chunk form a run
-      for (index_type run_begin=0, run_end; run_begin<chunk_rows;
-           run_begin=run_end)
-      {
-        index_type run_nnz = row_nnz[run_begin];
-        index_type const *run_cols = row_cols.data() + run_begin*n;
-        for (run_end=run_begin+1; run_end<chunk_rows; ++run_end) {
-          if (row_nnz[run_end] != run_nnz) break;
-          index_type const *cols = row_cols.data() + run_end*n;
-          if (!std::equal(run_cols, run_cols + run_nnz, cols)) break;
+      // Step 1: row r of the chunk has row_nnz[r] non-zeroes, whose columns
+      // and values are at row_cols and row_vals from r*n on
+      auto copy_rows_of_chunk = [&](index_type k0, index_type k1) {
+        std::fill(row_nnz.begin(), row_nnz.end(), 0);
+        for (index_type j=0; j<n; ++j) {
+          const_row_iterator &p = next_in_col[j];
+          const_row_iterator end = col(j).end();
+          for (; p != end && p.index() < k1; ++p) {
+            index_type r = p.index() - k0;
+            index_type slot = r*n + row_nnz[r]++;
+            row_cols[slot] = j;
+            row_vals[slot] = *p;
+          }
         }
+      };
 
-        // Step 3. Each product is a statement of its own, so that compilers
-        // that fuse a multiply and an add within one round it separately
-        if (run_end == run_begin + 1) {
-          value_type w_k = w[k0 + run_begin];
-          value_type const *v = row_vals.data() + run_begin*n;
+      for (index_type k0=row_begin; k0<row_end; k0+=chunk) {
+        index_type k1 = std::min(k0 + chunk, row_end);
+        index_type chunk_rows = k1 - k0;
+        copy_rows_of_chunk(k0, k1);
+
+        // Step 2: rows [run_begin, run_end) of the chunk form a run
+        for (index_type run_begin=0, run_end; run_begin<chunk_rows;
+             run_begin=run_end)
+        {
+          index_type run_nnz = row_nnz[run_begin];
+          index_type const *run_cols = row_cols.data() + run_begin*n;
+          for (run_end=run_begin+1; run_end<chunk_rows; ++run_end) {
+            if (row_nnz[run_end] != run_nnz) break;
+            index_type const *cols = row_cols.data() + run_end*n;
+            if (!std::equal(run_cols, run_cols + run_nnz, cols)) break;
+          }
+
+          // Step 3. Each product is a statement of its own, so that compilers
+          // that fuse a multiply and an add within one round it separately
+          if (run_end == run_begin + 1) {
+            value_type w_k = w[k0 + run_begin];
+            value_type const *v = row_vals.data() + run_begin*n;
+            for (index_type a=0; a<run_nnz; ++a) {
+              value_type w_k_v_a = w_k*v[a];
+              value_type *result_row = result_begin
+                                     + row_start(run_cols[a], n);
+              for (index_type b=a; b<run_nnz; ++b) {
+                value_type product = w_k_v_a*v[b];
+                result_row[run_cols[b]] += product;
+              }
+            }
+            continue;
+          }
+          index_type block_size = run_nnz*(run_nnz + 1)/2;
+          if (run_block.size() < block_size) run_block.resize(block_size);
           for (index_type a=0; a<run_nnz; ++a) {
-            value_type w_k_v_a = w_k*v[a];
-            value_type *result_row = packed_result.begin()
-                                   + row_start(run_cols[a], n);
+            value_type const *result_row = result_begin
+                                         + row_start(run_cols[a], n);
+            value_type *block_row = run_block.data() + row_start(a, run_nnz);
             for (index_type b=a; b<run_nnz; ++b) {
-              value_type product = w_k_v_a*v[b];
-              result_row[run_cols[b]] += product;
+              block_row[b] = result_row[run_cols[b]];
             }
           }
-          continue;
-        }
-        index_type block_size = run_nnz*(run_nnz + 1)/2;
-        if (run_block.size() < block_size) run_block.resize(block_size);
-        for (index_type a=0; a<run_nnz; ++a) {
-          value_type const *result_row = packed_result.begin()
-                                       + row_start(run_cols[a], n);
-          value_type *block_row = run_block.data() + row_start(a, run_nnz);
-          for (index_type b=a; b<run_nnz; ++b) {
-            block_row[b] = result_row[run_cols[b]];
+          for (index_type r=run_begin; r<run_end; ++r) {
+            scitbx::matrix::symmetric_packed_u_rank_1_update(
+              int(run_nnz), run_block.data(), row_vals.data() + r*n,
+              w[k0 + r]);
           }
-        }
-        for (index_type r=run_begin; r<run_end; ++r) {
-          scitbx::matrix::symmetric_packed_u_rank_1_update(
-            int(run_nnz), run_block.data(), row_vals.data() + r*n,
-            w[k0 + r]);
-        }
-        for (index_type a=0; a<run_nnz; ++a) {
-          value_type *result_row = packed_result.begin()
-                                 + row_start(run_cols[a], n);
-          value_type const *block_row = run_block.data()
-                                      + row_start(a, run_nnz);
-          for (index_type b=a; b<run_nnz; ++b) {
-            result_row[run_cols[b]] = block_row[b];
+          for (index_type a=0; a<run_nnz; ++a) {
+            value_type *result_row = result_begin
+                                   + row_start(run_cols[a], n);
+            value_type const *block_row = run_block.data()
+                                        + row_start(a, run_nnz);
+            for (index_type b=a; b<run_nnz; ++b) {
+              result_row[run_cols[b]] = block_row[b];
+            }
           }
         }
       }
-    }
 
+    };
+    index_type n_tri = index_type(packed_result.size());
+    int n_threads = 1;
+#if defined(_OPENMP)
+    // worth it when there are many products per triangle element
+    if (double(nnz_total_products_estimate()) > 4.0*n_tri && n_rows() > 4096) {
+      n_threads = std::min<int>(omp_get_max_threads(),
+                                int(n_rows()/2048));
+    }
+#endif
+    if (n_threads <= 1) {
+      accumulate(0, n_rows(), packed_result.begin());
+      return packed_result;
+    }
+    std::vector<std::vector<value_type> > partial(n_threads);
+#if defined(_OPENMP)
+#pragma omp parallel for num_threads(n_threads) schedule(static, 1)
+#endif
+    for (int t=0; t<n_threads; ++t) {
+      partial[t].assign(n_tri, 0);
+      index_type r0 = index_type((std::size_t(n_rows())*t)/n_threads);
+      index_type r1 = index_type((std::size_t(n_rows())*(t+1))/n_threads);
+      accumulate(r0, r1, partial[t].data());
+    }
+    value_type *out = packed_result.begin();
+#if defined(_OPENMP)
+#pragma omp parallel for num_threads(n_threads) schedule(static)
+#endif
+    for (long i=0; i<long(n_tri); ++i) {
+      value_type sum = 0;
+      for (int t=0; t<n_threads; ++t) sum += partial[t][i];
+      out[i] = sum;
+    }
     return packed_result;
   }
 
