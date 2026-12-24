@@ -5,6 +5,7 @@
 #include <scitbx/constants.h>
 #include <scitbx/omp_fork_guard.h>
 #include <cmath>
+#include <vector>
 #include <cstdio>
 #include <iostream>
 #include <cctbx/miller/sym_equiv.h>
@@ -463,11 +464,21 @@ namespace absolute_scaling{
 
     long n_data_points = hkl.size();
 
-    // exp48: independent terms summed in parallel (order not fixed)
+    // exp48: terms summed over a fixed number of contiguous blocks (in
+    // parallel if large), then the block sums are added in block order. The
+    // result does not depend on the thread count or on OpenMP scheduling;
+    // an OpenMP reduction() does, and the run-to-run noise made the
+    // ml_aniso LBFGS line search fail intermittently.
+    long const n_blocks = 256;
+    std::vector<f_t> block_sum(n_blocks, 0.0);
 #if defined(_OPENMP)
-#pragma omp parallel for reduction(+:result) schedule(static) if(n_data_points > 20000 && scitbx::omp_fork_safe())
+#pragma omp parallel for schedule(static) if(n_data_points > 20000 && scitbx::omp_fork_safe())
 #endif
-    for (long i=0; i<n_data_points; i++){
+    for (long b=0; b<n_blocks; b++){
+    long i_begin = (n_data_points*b)/n_blocks;
+    long i_end = (n_data_points*(b+1))/n_blocks;
+    f_t block_result = 0.0;
+    for (long i=i_begin; i<i_end; i++){
       f_t d_star_sq = uc.d_star_sq(hkl[i]);
       if (d_star_sq > d_star_sq_low_limit){
         if (d_star_sq < d_star_sq_high_limit){
@@ -481,11 +492,14 @@ namespace absolute_scaling{
                                          p_scale,
                                          uc,
                                          U);
-          result +=tmp;
+          block_result +=tmp;
         }
 
       }
     }
+    block_sum[b] = block_result;
+    }
+    for (long b=0; b<n_blocks; b++) result += block_sum[b];
 
     return(result);
   }
@@ -665,11 +679,17 @@ namespace absolute_scaling{
     // and per-call pow(); terms summed in parallel (order not fixed)
     f_t const V_star = std::pow(1.0/(uc.volume()), 2.0/3.0);
     f_t const pp = scitbx::constants::pi*scitbx::constants::pi*V_star;
-    f_t r0=0, r1=0, r2=0, r3=0, r4=0, r5=0, r6=0;
+    // exp48: fixed blocks summed in block order (see wilson_total_nll_aniso)
+    long const n_blocks = 256;
+    std::vector<f_t> block_sum(7*n_blocks, 0.0);
 #if defined(_OPENMP)
-#pragma omp parallel for reduction(+:r0,r1,r2,r3,r4,r5,r6) schedule(static) if(n_data_points > 20000 && scitbx::omp_fork_safe())
+#pragma omp parallel for schedule(static) if(n_data_points > 20000 && scitbx::omp_fork_safe())
 #endif
-    for (long i=0; i<n_data_points; i++){
+    for (long b=0; b<n_blocks; b++){
+    long i_begin = (n_data_points*b)/n_blocks;
+    long i_end = (n_data_points*(b+1))/n_blocks;
+    f_t r0=0, r1=0, r2=0, r3=0, r4=0, r5=0, r6=0;
+    for (long i=i_begin; i<i_end; i++){
       f_t d_star_sq = uc.d_star_sq(hkl[i]);
       if (!(d_star_sq > d_star_sq_low_limit && d_star_sq < d_star_sq_high_limit)) continue;
       cctbx::miller::index<> const& h = hkl[i];
@@ -694,9 +714,12 @@ namespace absolute_scaling{
       r5 += 4.0*pp*h[0]*h[2]*kg;
       r6 += 4.0*pp*h[1]*h[2]*kg;
     }
+    f_t* bs = &block_sum[7*b];
+    bs[0]=r0; bs[1]=r1; bs[2]=r2; bs[3]=r3; bs[4]=r4; bs[5]=r5; bs[6]=r6;
+    }
     scitbx::af::shared<FloatType> result(7,0);
-    result[0]=r0; result[1]=r1; result[2]=r2; result[3]=r3;
-    result[4]=r4; result[5]=r5; result[6]=r6;
+    for (long b=0; b<n_blocks; b++)
+      for (int j=0; j<7; j++) result[j] += block_sum[7*b+j];
     return(result);
   }
 
