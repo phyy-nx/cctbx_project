@@ -2,6 +2,7 @@
 #include <scitbx/error.h>
 #include <cmath>
 #include <limits>
+#include <cstring>
 
 #if defined(__i386__) \
  || defined(__x86_64__) \
@@ -316,6 +317,54 @@ namespace scitbx { namespace serialization { namespace base_256 {
 
   namespace floating_point {
 
+    // exp48: classify from the bits, so that NaN, inf and -0 survive builds
+    // with -ffast-math (which folds std::isnan/isinf to false and may drop
+    // the sign of zero)
+    namespace bits {
+      template <typename T> struct traits;
+      template <> struct traits<double> {
+        typedef unsigned long long word;
+        static const word sign = 0x8000000000000000ULL;
+        static const word expo = 0x7FF0000000000000ULL;
+        static const word mant = 0x000FFFFFFFFFFFFFULL;
+        static const word qnan = 0x7FF8000000000000ULL;
+      };
+      template <> struct traits<float> {
+        typedef unsigned int word;
+        static const word sign = 0x80000000U;
+        static const word expo = 0x7F800000U;
+        static const word mant = 0x007FFFFFU;
+        static const word qnan = 0x7FC00000U;
+      };
+      template <typename T>
+      inline typename traits<T>::word get(T v) {
+        typename traits<T>::word w;
+        std::memcpy(&w, &v, sizeof(T));
+        return w;
+      }
+      template <typename T>
+      inline T put(typename traits<T>::word w) {
+        T v;
+        std::memcpy(&v, &w, sizeof(T));
+        return v;
+      }
+      template <typename T> inline bool negative(T v) {
+        return (get(v) & traits<T>::sign) != 0;
+      }
+      template <typename T> inline bool zero(T v) {
+        return (get(v) & ~traits<T>::sign) == 0;
+      }
+      template <typename T> inline bool nonfinite(T v) {
+        return (get(v) & traits<T>::expo) == traits<T>::expo;
+      }
+      template <typename T> inline bool inf(T v) {
+        return nonfinite(v) && (get(v) & traits<T>::mant) == 0;
+      }
+      template <typename T> inline T negate(T v) {
+        return put<T>(get(v) ^ traits<T>::sign);
+      }
+    }
+
     struct decomposition
     {
       decomposition(double x)
@@ -335,18 +384,18 @@ namespace scitbx { namespace serialization { namespace base_256 {
       unsigned char* u_buf = reinterpret_cast<unsigned char*>(buf);
       unsigned char* u_buf0 = u_buf;
       *u_buf++ = 0;
-      if (std::signbit(value)) {
+      if (bits::negative(value)) {
         *u_buf0 = 128;
-        value = -value;
+        value = bits::negate(value);
       }
-      if (value == 0) return reinterpret_cast<char*>(u_buf);
-      if (std::isnan(value) || std::isinf(value)) {
+      if (bits::zero(value)) return reinterpret_cast<char*>(u_buf);
+      if (bits::nonfinite(value)) {
         // A single mantissa byte of 0 marks NaN (exponent 0) or inf
         // (exponent 1); a finite value starts with a byte of 128 or more.
         *u_buf++ = 0;
         *u_buf0 += 2;
         return base_256::to_string(
-          reinterpret_cast<char*>(u_buf), int(std::isinf(value)));
+          reinterpret_cast<char*>(u_buf), int(bits::inf(value)));
       }
       decomposition v(value);
       for(unsigned i=0;i<sizeof(double);i++) {
@@ -380,7 +429,7 @@ namespace scitbx { namespace serialization { namespace base_256 {
         int len = *u_end & 0x7FU;
 #endif
         if (len == 0) {
-          value = (*u_end == 0) ? T(0) : -T(0);
+          set_word((*u_end == 0) ? 0 : bits::traits<T>::sign);
           end++;
           return;
         }
@@ -388,9 +437,10 @@ namespace scitbx { namespace serialization { namespace base_256 {
           u_buf = reinterpret_cast<const unsigned char*>(buf);
         if (len == 2 && u_buf[1] == 0) {
           base_256::from_string<int> e_proxy(buf + len);
-          if (e_proxy.value == 0) value = std::numeric_limits<T>::quiet_NaN();
-          else                    value = std::numeric_limits<T>::infinity();
-          if (*u_buf > 128) value = -value;
+          typename bits::traits<T>::word w =
+            (e_proxy.value == 0) ? bits::traits<T>::qnan : bits::traits<T>::expo;
+          if (*u_buf > 128) w |= bits::traits<T>::sign;
+          set_word(w);
           end = e_proxy.end;
           return;
         }
@@ -406,9 +456,21 @@ namespace scitbx { namespace serialization { namespace base_256 {
           if (u_end == u_buf) break;
         }
         base_256::from_string<int> e_proxy(buf + len);
-        value = static_cast<T>(std::ldexp(vd, e_proxy.value));
-        if (*u_buf > 128) value = -value;
+        T v = static_cast<T>(std::ldexp(vd, e_proxy.value));
+        typename bits::traits<T>::word w = bits::get(v);
+        if (*u_buf > 128) w |= bits::traits<T>::sign;
+        set_word(w);
         end = e_proxy.end;
+      }
+
+      // exp48: the value is stored from its bits (see bits above). The empty
+      // asm hides the word from the optimiser: with -ffinite-math-only GCC
+      // folds a constant inf or NaN bit pattern into +-DBL_MAX.
+      void set_word(typename bits::traits<T>::word w) {
+#if defined(__GNUC__)
+        __asm__("" : "+r"(w));
+#endif
+        std::memcpy(&value, &w, sizeof(T));
       }
 
       const char* end;
