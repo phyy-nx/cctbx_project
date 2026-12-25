@@ -472,7 +472,7 @@ namespace absolute_scaling{
     long const n_blocks = 256;
     std::vector<f_t> block_sum(n_blocks, 0.0);
 #if defined(_OPENMP)
-#pragma omp parallel for schedule(static) if(n_data_points > 20000 && scitbx::omp_fork_safe())
+#pragma omp parallel for schedule(static) if(n_data_points > 2000 && scitbx::omp_fork_safe())
 #endif
     for (long b=0; b<n_blocks; b++){
     long i_begin = (n_data_points*b)/n_blocks;
@@ -683,7 +683,7 @@ namespace absolute_scaling{
     long const n_blocks = 256;
     std::vector<f_t> block_sum(7*n_blocks, 0.0);
 #if defined(_OPENMP)
-#pragma omp parallel for schedule(static) if(n_data_points > 20000 && scitbx::omp_fork_safe())
+#pragma omp parallel for schedule(static) if(n_data_points > 2000 && scitbx::omp_fork_safe())
 #endif
     for (long b=0; b<n_blocks; b++){
     long i_begin = (n_data_points*b)/n_blocks;
