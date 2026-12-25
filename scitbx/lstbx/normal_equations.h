@@ -11,6 +11,9 @@
 #include <scitbx/matrix/cholesky.h>
 #include <scitbx/matrix/symmetric_rank_1_update.h>
 #include <scitbx/sparse/matrix.h>
+#include <scitbx/omp_fork_guard.h>
+#include <algorithm>
+#include <vector>
 #include <scitbx/sparse/triangular.h>
 #include <sstream>
 
@@ -122,6 +125,77 @@ namespace scitbx { namespace lstbx { namespace normal_equations {
           a.transpose().this_times_diagonal_times_this_transpose(w),
           a.transpose_times((w * b).const_ref()),
           negate_right_hand_side);
+      }
+    }
+
+    /// exp48: add the equations A x = b with weights w, given A transposed
+    /// (one row of n_equations values per parameter). The terms are summed
+    /// over fixed blocks of equations (in parallel when large) and the block
+    /// sums added in block order, so the result does not depend on threads.
+    void add_equations_transposed(af::const_ref<scalar_t> const &b,
+                                  af::const_ref<scalar_t, af::mat_grid> const &at,
+                                  af::const_ref<scalar_t> const &w,
+                                  bool negate_right_hand_side=false)
+    {
+      int const n = n_parameters();
+      long const m = (long)b.size();
+      SCITBX_ASSERT((long)at.n_rows() == n)(at.n_rows())(n);
+      SCITBX_ASSERT((long)at.n_columns() == m)(at.n_columns())(m);
+      SCITBX_ASSERT(!w.size() || (long)w.size() == m)(w.size())(m);
+      long const np = (long)n*(n+1)/2;
+      long n_blocks = m/4096;
+      if (n_blocks < 1) n_blocks = 1;
+      if (n_blocks > 64) n_blocks = 64;
+      std::vector<scalar_t> part((np + n)*n_blocks, scalar_t(0));
+      scalar_t const *a0 = at.begin();
+      scalar_t const *bb = b.begin();
+      scalar_t const *ww = w.size() ? w.begin() : 0;
+      bool parallel = m > 20000 && n_blocks > 1 && scitbx::omp_fork_safe();
+      (void)parallel;
+#if defined(_OPENMP)
+#pragma omp parallel if (parallel)
+#endif
+      {
+        long const chunk = 512;
+        std::vector<scalar_t> wa(chunk), wb(chunk);
+#if defined(_OPENMP)
+#pragma omp for schedule(dynamic)
+#endif
+        for (long blk = 0; blk < n_blocks; ++blk) {
+          long k0 = (m*blk)/n_blocks, k1 = (m*(blk + 1))/n_blocks;
+          scalar_t *P = &part[(np + n)*blk];
+          for (long kc = k0; kc < k1; kc += chunk) {
+            long len = std::min(chunk, k1 - kc);
+            for (int i = 0; i < n; ++i) {
+              scalar_t const *ai = a0 + (long)i*m + kc;
+              for (long k = 0; k < len; ++k) {
+                scalar_t wk = ww ? ww[kc + k] : scalar_t(1);
+                wa[k] = wk*ai[k];
+              }
+              scalar_t s = 0;
+              for (long k = 0; k < len; ++k) s += wa[k]*bb[kc + k];
+              P[np + i] += s;
+              long idx = (long)i*n - (long)i*(i - 1)/2;
+              for (int j = i; j < n; ++j, ++idx) {
+                scalar_t const *aj = a0 + (long)j*m + kc;
+                scalar_t t = 0;
+                for (long k = 0; k < len; ++k) t += wa[k]*aj[k];
+                P[idx] += t;
+              }
+            }
+          }
+        }
+      }
+      scalar_t *nm = normal_matrix_.begin();
+      scalar_t *rhs = right_hand_side_.begin();
+      for (long blk = 0; blk < n_blocks; ++blk) {
+        scalar_t const *P = &part[(np + n)*blk];
+        for (long q = 0; q < np; ++q) nm[q] += P[q];
+        if (negate_right_hand_side) {
+          for (int i = 0; i < n; ++i) rhs[i] -= P[np + i];
+        } else {
+          for (int i = 0; i < n; ++i) rhs[i] += P[np + i];
+        }
       }
     }
 
@@ -291,6 +365,17 @@ namespace scitbx { namespace lstbx { namespace normal_equations {
       for (int i=0; i<r.size(); ++i) {
         add_equation(r[i], af::row(jacobian, i), w.size() ? w[i] : 1);
       }
+    }
+
+    /// exp48: add_equations with the Jacobian given transposed
+    void add_equations_transposed(
+      af::const_ref<scalar_t> const &r,
+      af::const_ref<scalar_t, af::mat_grid> const &jacobian_transpose,
+      af::const_ref<scalar_t> const &w)
+    {
+      SCITBX_ASSERT(!w.size() || r.size() == w.size())(r.size())(w.size());
+      add_residuals(r, w);
+      linearised.add_equations_transposed(r, jacobian_transpose, w, true);
     }
 
     void add_equations(af::const_ref<scalar_t> const &r,

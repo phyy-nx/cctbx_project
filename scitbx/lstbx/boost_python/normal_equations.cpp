@@ -103,6 +103,9 @@ namespace boost_python {
              add_sparse_eqns,
              (arg("residuals"), arg("jacobian"), arg("weights"),
              arg("negate_right_hand_side")=true, arg("optimise_for_tall_matrix")=true))
+        .def("add_equations_transposed",
+             &wt::add_equations_transposed,
+             (arg("residuals"), arg("jacobian_transpose"), arg("weights")))
         .def("reset", &wt::reset)
         /* We use 'def' instead of add_property for those to stay consistent
            with the other wrappers in this module which can't use properties
