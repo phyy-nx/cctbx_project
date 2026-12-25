@@ -3,6 +3,7 @@
 
 #include <cctbx/miller/sym_equiv.h>
 #include <cctbx/sgtbx/reciprocal_space_asu.h>
+#include <scitbx/omp_fork_guard.h>
 
 namespace cctbx { namespace miller {
 
@@ -248,7 +249,13 @@ namespace cctbx { namespace miller {
       CCTBX_ASSERT(miller_indices.size() == data.size());
       sgtbx::reciprocal_space::asu asu(sg_type);
       sgtbx::space_group const& sg = sg_type.group();
-      for(std::size_t i=0;i<miller_indices.size();i++) {
+      // exp48: the indices are independent
+      const long n = (long)miller_indices.size();
+#if defined(_OPENMP)
+      const bool par = n >= 200000 && scitbx::omp_fork_safe();
+#pragma omp parallel for schedule(static) if (par)
+#endif
+      for(long i=0;i<n;i++) {
         asym_index ai(sg, asu, miller_indices[i]);
         index_table_layout_adaptor ila = ai.one_column(anomalous_flag);
         miller_indices[i] = ila.h();
