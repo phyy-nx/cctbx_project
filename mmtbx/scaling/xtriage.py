@@ -630,7 +630,12 @@ class xtriage_analyses(mmtbx.scaling.xtriage_analysis):
       params       = None,
       text_out     = None,
       unmerged_obs = None,
-      log_file_name = None):
+      log_file_name = None,
+      merging_stats_runner = None):
+    """merging_stats_runner (exp48): optional callable taking a function of
+    no arguments and returning an object whose result() gives its value; with
+    silent output the merging statistics of unmerged_obs are computed through
+    it (e.g. in another process) while the other analyses run."""
     self.log_file_name = log_file_name
     assert (miller_obs is not None)
 
@@ -662,8 +667,28 @@ class xtriage_analyses(mmtbx.scaling.xtriage_analysis):
 
     ###
     self.merging_stats = None
+    merging_stats_future = None
     if ((unmerged_obs is not None) and
-        (unmerged_obs.is_xray_intensity_array())):
+        (unmerged_obs.is_xray_intensity_array()) and
+        merging_stats_runner is not None and isinstance(text_out, null_out)):
+      _crystal_symmetry = miller_obs.crystal_symmetry()
+      _xray_data = params.scaling.input.xray_data
+      _n_bins = params.scaling.input.parameters.merging.n_bins
+      def _compute_merging_stats():
+        return merging_statistics(
+          i_obs=unmerged_obs,
+          crystal_symmetry=_crystal_symmetry,
+          d_min=_xray_data.high_resolution,
+          d_max=_xray_data.low_resolution,
+          n_bins=_n_bins,
+          log=null_out())
+      try :
+        merging_stats_future = merging_stats_runner(_compute_merging_stats)
+      except Exception :
+        merging_stats_future = None
+    if ((unmerged_obs is not None) and
+        (unmerged_obs.is_xray_intensity_array()) and
+        merging_stats_future is None):
       try :
         self.merging_stats = merging_statistics(
           i_obs=unmerged_obs,
@@ -740,6 +765,12 @@ class xtriage_analyses(mmtbx.scaling.xtriage_analysis):
         ).show(out=text_out)
     # completeness summary
     self.data_summary.show(out=text_out)
+    if merging_stats_future is not None:
+      try :
+        self.merging_stats = merging_stats_future.result()
+      except Exception as e :
+        print("WARNING: calculation of merging statistics failed", file=text_out)
+        print("  error: %s" % str(e), file=text_out)
     # Anomalous signal
     self.anomalous_info = None
     if miller_obs.anomalous_flag():
