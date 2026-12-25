@@ -471,6 +471,9 @@ namespace absolute_scaling{
     // ml_aniso LBFGS line search fail intermittently.
     long const n_blocks = 256;
     std::vector<f_t> block_sum(n_blocks, 0.0);
+    f_t const V_star_sq = std::pow(1.0/(uc.volume()), 2.0/3.0);
+    f_t const pp2 = scitbx::constants::pi*scitbx::constants::pi*2.0*V_star_sq;
+    f_t const half_log_pi = 0.5*std::log(scitbx::constants::pi);
 #if defined(_OPENMP)
 #pragma omp parallel for schedule(static) if(n_data_points > 2000 && scitbx::omp_fork_safe())
 #endif
@@ -480,21 +483,27 @@ namespace absolute_scaling{
     f_t block_result = 0.0;
     for (long i=i_begin; i<i_end; i++){
       f_t d_star_sq = uc.d_star_sq(hkl[i]);
-      if (d_star_sq > d_star_sq_low_limit){
-        if (d_star_sq < d_star_sq_high_limit){
-          f_t tmp = wilson_single_nll_aniso( hkl[i],
-                                         f_obs[i],
-                                         sigma_f_obs[i],
-                                         epsilon[i],
-                                         sig_sq[i],
-                                         gamma[i],
-                                         centric[i],
-                                         p_scale,
-                                         uc,
-                                         U);
-          block_result +=tmp;
-        }
-
+      if (!(d_star_sq > d_star_sq_low_limit && d_star_sq < d_star_sq_high_limit))
+        continue;
+      // exp48: wilson_single_nll_aniso inlined, with V* hoisted, log(k) taken
+      // from its exponent and the logs combined
+      cctbx::miller::index<> const& h = hkl[i];
+      f_t e = (h[0]*(h[0]*U[0] + h[1]*U[3] + h[2]*U[4])
+              +h[1]*(h[0]*U[3] + h[1]*U[1] + h[2]*U[5])
+              +h[2]*(h[0]*U[4] + h[1]*U[5] + h[2]*U[2]))*pp2 - p_scale;
+      if (e > 500) e = std::exp(500.);
+      f_t k = std::exp(e);
+      f_t C = 0;
+      if (k < 1.e+50 && sigma_f_obs[i] < 1.e+50) {
+        C = epsilon[i]*sig_sq[i]*(1 + gamma[i])
+          + k*k*sigma_f_obs[i]*sigma_f_obs[i];
+      }
+      if (k == 0 || C == 0 || C > 1.e+50 || k > 1.e+50) continue;
+      f_t kf2 = k*k*f_obs[i]*f_obs[i];
+      if (centric[i]) {
+        block_result += half_log_pi + 0.5*std::log(C) + kf2/(2.0*C);
+      } else {
+        block_result += std::log(C/(2.0*f_obs[i])) - e + kf2/C;
       }
     }
     block_sum[b] = block_result;
