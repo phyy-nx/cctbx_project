@@ -838,8 +838,10 @@ namespace absolute_scaling{
 
   // exp48: the three kernel averages that the Python kernel_normalisation
   // class needs (of I/epsilon, of I^2/epsilon^2 and of 1), from one pass of
-  // the Gaussian weights. Each bin is summed serially, so the result does not
-  // depend on the threads; the bins are spread over OpenMP threads.
+  // the Gaussian weights. Weights below exp(-40) (relative to 1) are left
+  // out, so exp is evaluated only for the reflections within ~9 kernel
+  // widths of a bin. Serial (it also runs in forked processes, where OpenMP
+  // cannot be used).
   template <typename FloatType>
   scitbx::af::shared<FloatType>
   kernel_normalisation_moments(
@@ -853,36 +855,33 @@ namespace absolute_scaling{
     SCITBX_ASSERT(d_star_sq_hkl.size() == epsilon_hkl.size() );
     const std::size_t n = d_star_sq_hkl.size();
     const std::size_t nb = d_star_sq_array.size();
-    std::vector<FloatType> ie(n), ie2(n);
+    std::vector<FloatType> wsum(nb, 0), isum(nb, 0), i2sum(nb, 0);
+    const FloatType inv_two_w2 = 1.0 / (2.0 * kernel_width * kernel_width);
+    const FloatType arg_max = 40.0;
     for (std::size_t jj = 0; jj < n; jj++) {
-      ie[jj] = I_hkl[jj] / epsilon_hkl[jj];
-      ie2[jj] = (I_hkl[jj] * I_hkl[jj])
-                / (epsilon_hkl[jj] * epsilon_hkl[jj]);
+      const FloatType x = d_star_sq_hkl[jj];
+      const FloatType I = I_hkl[jj];
+      const FloatType e = epsilon_hkl[jj];
+      const FloatType ie = I / e;
+      const FloatType ie2 = (I * I) / (e * e);
+      for (std::size_t ii = 0; ii < nb; ii++) {
+        const FloatType dx = x - d_star_sq_array[ii];
+        const FloatType arg = (dx * dx) * inv_two_w2;
+        if (arg > arg_max) continue;
+        const FloatType w = std::exp(-arg);
+        wsum[ii] += w;
+        isum[ii] += ie * w;
+        i2sum[ii] += ie2 * w;
+      }
     }
     // laid out as [mean (nb), mean of squares (nb), normalised weight (nb)]
     scitbx::af::shared<FloatType> result(3 * nb, 0);
-    FloatType* out = result.begin();
-    const FloatType inv_two_w2 = 1.0 / (2.0 * kernel_width * kernel_width);
-    const FloatType* xs = d_star_sq_hkl.begin();
-    const FloatType* pie = &ie[0];
-    const FloatType* pie2 = &ie2[0];
     const FloatType eps = 1E-8;
-    const bool par = n * nb >= (1u << 18) && scitbx::omp_fork_safe();
-#pragma omp parallel for schedule(dynamic, 1) if (par)
-    for (long ii = 0; ii < (long)nb; ii++) {
-      const FloatType c = d_star_sq_array[ii];
-      FloatType wsum = 0, isum = 0, i2sum = 0;
-      for (std::size_t jj = 0; jj < n; jj++) {
-        const FloatType dx = xs[jj] - c;
-        const FloatType w = std::exp(-(dx * dx) * inv_two_w2);
-        wsum += w;
-        isum += pie[jj] * w;
-        i2sum += pie2[jj] * w;
-      }
-      const FloatType norm = wsum <= eps ? eps : wsum;
-      out[ii] = isum / norm;
-      out[nb + ii] = i2sum / norm;
-      out[2 * nb + ii] = wsum / norm;
+    for (std::size_t ii = 0; ii < nb; ii++) {
+      const FloatType norm = wsum[ii] <= eps ? eps : wsum[ii];
+      result[ii] = isum[ii] / norm;
+      result[nb + ii] = i2sum[ii] / norm;
+      result[2 * nb + ii] = wsum[ii] / norm;
     }
     return result;
   }
