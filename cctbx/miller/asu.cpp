@@ -1,5 +1,8 @@
 #include <cctbx/miller/asu.h>
 #include <set>
+#include <vector>
+#include <cstdlib>
+#include <algorithm>
 
 namespace cctbx { namespace miller {
 
@@ -116,14 +119,69 @@ namespace cctbx { namespace miller {
     bool anomalous_flag,
     af::const_ref<index<> > const& miller_indices)
   {
-    std::set<index<>, fast_less_than<> > unique_set;
     sgtbx::reciprocal_space::asu asu(space_group_type);
     sgtbx::space_group const& sg = space_group_type.group();
-    for(std::size_t i=0;i<miller_indices.size();i++) {
-      asym_index ai(sg, asu, miller_indices[i]);
-      index_table_layout_adaptor ila = ai.one_column(anomalous_flag);
-      if (unique_set.find(ila.h()) != unique_set.end()) return false;
-      unique_set.insert(ila.h());
+    const std::size_t n = miller_indices.size();
+    // exp48: chunks of asu indices (in parallel for large sets), packed into
+    // 64-bit keys in an open-addressing hash set; stops at the first chunk
+    // with a repeat, like the std::set version stopped at the first repeat.
+    const long off = 1L << 20;
+    bool packable = true;
+    for (std::size_t i = 0; i < n && packable; i++) {
+      for (int j = 0; j < 3; j++) {
+        // asu indices are symmetry mates: same magnitudes, maybe permuted
+        if (std::abs((long)miller_indices[i][j]) >= off / 2) packable = false;
+      }
+    }
+    if (!packable) {
+      std::set<index<>, fast_less_than<> > unique_set;
+      for(std::size_t i=0;i<n;i++) {
+        asym_index ai(sg, asu, miller_indices[i]);
+        index_table_layout_adaptor ila = ai.one_column(anomalous_flag);
+        if (unique_set.find(ila.h()) != unique_set.end()) return false;
+        unique_set.insert(ila.h());
+      }
+      return true;
+    }
+    const std::size_t chunk = 65536;
+    std::vector<unsigned long long> keys(std::min(n, chunk));
+    std::vector<unsigned long long> table(1 << 12, 0);
+    std::size_t mask = table.size() - 1, n_in = 0;
+    for (std::size_t i0 = 0; i0 < n; i0 += chunk) {
+      const long m = (long)std::min(chunk, n - i0);
+#if defined(_OPENMP)
+      const bool par = n >= 200000 && scitbx::omp_fork_safe();
+#pragma omp parallel for schedule(static) if (par)
+#endif
+      for (long i = 0; i < m; i++) {
+        asym_index ai(sg, asu, miller_indices[i0 + i]);
+        index<> h = ai.one_column(anomalous_flag).h();
+        keys[i] = ((unsigned long long)(h[0] + off) << 42)
+                | ((unsigned long long)(h[1] + off) << 21)
+                | (unsigned long long)(h[2] + off);
+      }
+      for (long i = 0; i < m; i++) {
+        if (2 * (n_in + 1) > table.size()) {
+          std::vector<unsigned long long> bigger(2 * table.size(), 0);
+          std::size_t bmask = bigger.size() - 1;
+          for (std::size_t t = 0; t < table.size(); t++) {
+            if (table[t] == 0) continue;
+            std::size_t p = (table[t] * 0x9E3779B97F4A7C15ULL) >> 20 & bmask;
+            while (bigger[p] != 0) p = (p + 1) & bmask;
+            bigger[p] = table[t];
+          }
+          table.swap(bigger);
+          mask = bmask;
+        }
+        const unsigned long long key = keys[i];
+        std::size_t p = (key * 0x9E3779B97F4A7C15ULL) >> 20 & mask;
+        while (table[p] != 0) {
+          if (table[p] == key) return false;
+          p = (p + 1) & mask;
+        }
+        table[p] = key;
+        n_in++;
+      }
     }
     return true;
   }
