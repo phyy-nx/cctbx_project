@@ -446,6 +446,10 @@ def five_number_summary(data):
   max) for a sequence of observations. This function gives the same results
   as R's fivenum function.
   """
+  # exp48: the order statistics wanted, by partial sort (np.partition), for
+  # flex.double input: same values as the full sort
+  if isinstance(data, flex.double) and data.size() > 64:
+    return _five_number_summary_partition(data)
   try:
     sorts = flex.sorted(data)
   except AttributeError:
@@ -467,6 +471,31 @@ def five_number_summary(data):
     lhinge = (lower[n//2] + lower[n//2 - 1]) / 2
     uhinge = (upper[n//2] + upper[n//2 - 1]) / 2
   return sorts[0], lhinge, med, uhinge, sorts[-1]
+
+def _five_number_summary_partition(data):
+  import numpy as np
+  a = data.as_numpy_array()
+  n = a.size
+  u0 = n // 2
+  if n % 2:
+    med_idx = (n // 2,)
+    nl = n // 2 + 1
+  else:
+    med_idx = (n // 2, n // 2 - 1)
+    nl = n // 2
+  if nl % 2:
+    lh_idx = (nl // 2,)
+    uh_idx = (u0 + nl // 2,)
+  else:
+    lh_idx = (nl // 2, nl // 2 - 1)
+    uh_idx = (u0 + nl // 2, u0 + nl // 2 - 1)
+  kth = sorted(set((0, n - 1) + med_idx + lh_idx + uh_idx))
+  p = np.partition(a, kth)
+  def at(idx):
+    if len(idx) == 1:
+      return float(p[idx[0]])
+    return (float(p[idx[0]]) + float(p[idx[1]])) / 2
+  return float(p[0]), at(lh_idx), at(med_idx), at(uh_idx), float(p[n - 1])
 
 class sin_cos_table(object):
   """
