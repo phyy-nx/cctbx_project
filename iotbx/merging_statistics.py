@@ -209,8 +209,13 @@ class merging_stats(object):
       anomalous_probability_plot=False,
       anomalous_probability_plot_expected_delta=0.9,
       prepared=None,
+      complete_set_d=None,
       ):
-    """prepared (exp48): optional (anomalous, non-anomalous) copies of the
+    """complete_set_d (exp48): optional (d_spacings, d_star) of the complete
+    set to at least the d_min of array, sorted by d_star (see
+    _SortedAsuArrays), to count the expected reflections in.
+
+    prepared (exp48): optional (anomalous, non-anomalous) copies of the
     positive-sigma subset of array, already mapped to the asu and sorted by
     packed indices, as built by _prepared_arrays."""
     import cctbx.miller
@@ -260,14 +265,18 @@ class merging_stats(object):
     self.n_rejected_after_merge = filter.n_rejected_after_merge
     self.n_obs = array.indices().size()
     self.n_uniq = array_merged.indices().size()
-    complete_set = array_merged.complete_set().resolution_filter(
-      d_min=self.d_min, d_max=self.d_max)
-    if (self.n_uniq == 0):
-      complete_set = cctbx.miller.build_set(
-        crystal_symmetry=array_merged,
-        anomalous_flag=anomalous,
-        d_min=self.d_min).resolution_filter(d_min=self.d_min, d_max=self.d_max)
-    n_expected = len(complete_set.indices())
+    if (self.n_uniq > 0 and complete_set_d is not None):
+      n_expected = _count_complete_set(complete_set_d,
+        array_merged.d_min(), self.d_min, self.d_max)
+    else:
+      complete_set = array_merged.complete_set().resolution_filter(
+        d_min=self.d_min, d_max=self.d_max)
+      if (self.n_uniq == 0):
+        complete_set = cctbx.miller.build_set(
+          crystal_symmetry=array_merged,
+          anomalous_flag=anomalous,
+          d_min=self.d_min).resolution_filter(d_min=self.d_min, d_max=self.d_max)
+      n_expected = len(complete_set.indices())
     if (n_expected == 0):
       raise StatisticsError(
           "No reflections within specified resolution range (%g - %g)" % (self.d_max, self.d_min))
@@ -567,6 +576,23 @@ class _SortedAsuArrays(object):
         counts = np.bincount(b, minlength=binner.n_bins_all())
         offsets = np.concatenate([[0], np.cumsum(counts)])
       self.views.append((overall, by_bin, offsets))
+    # exp48: the complete set to the overall d_min, once: merging_stats
+    # counts the expected reflections of each bin in it (complete_set_d)
+    # instead of generating the complete set to each bin's d_min
+    self.complete_set_d = None
+    if i_obs.size() > 0:
+      import cctbx.miller
+      try:
+        cs = cctbx.miller.build_set(
+          crystal_symmetry=i_obs,
+          anomalous_flag=anomalous,
+          d_min=i_obs.d_min() * (1 - 1.e-6))
+        d_star = flex.sqrt(cs.d_star_sq().data()).as_numpy_array()
+        order = np.argsort(d_star, kind="stable")
+        self.complete_set_d = (
+          cs.d_spacings().data().as_numpy_array()[order], d_star[order])
+      except Exception:
+        self.complete_set_d = None
 
   def subset(self, bin=None):
     """bin: a binner bin number, or None for all observations."""
@@ -581,16 +607,39 @@ class _SortedAsuArrays(object):
         result.append(by_bin.select(flex.size_t_range(i0, i1)))
     return tuple(result)
 
+def _count_complete_set(complete_set_d, array_d_min, d_min, d_max):
+  """exp48: the size of
+  array.complete_set().resolution_filter(d_min=d_min, d_max=d_max) for an
+  array with d_min array_d_min, from complete_set_d (see _SortedAsuArrays):
+  the same comparisons, within a window of the d_star-sorted set."""
+  import numpy as np
+  import cctbx.miller
+  d_spacings, d_star = complete_set_d
+  lo, hi = 0, d_star.size
+  if (d_max is not None and d_max > 0):
+    lo = int(np.searchsorted(d_star, (1/d_max) * (1 - 1e-9), side="left"))
+  if (d_min is not None and d_min > 0):
+    hi = int(np.searchsorted(d_star, (1/d_min) * (1 + 1e-9), side="right"))
+  ds = d_spacings[lo:hi]
+  dst = d_star[lo:hi]
+  sel = ds >= array_d_min * (1 - cctbx.miller.fp_eps_double)
+  if (d_max is not None and d_max > 0):
+    sel &= dst >= 1/d_max
+  if (d_min is not None and d_min > 0):
+    sel &= dst <= 1/d_min
+  return int(sel.sum())
+
 def _merging_stats_task(k):
   i_obs, overall_d_max_min, kw, prep = _parallel_state
   if k == 0:
     return merging_stats(i_obs, d_max_min=overall_d_max_min,
-      anomalous_probability_plot=True, prepared=prep.subset(None), **kw)
+      anomalous_probability_plot=True, prepared=prep.subset(None),
+      complete_set_d=prep.complete_set_d, **kw)
   bin = list(i_obs.binner().range_used())[k - 1]
   sele_unmerged = i_obs.binner().array_indices(bin)
   return merging_stats(i_obs.select(sele_unmerged),
     d_max_min=i_obs.binner().bin_d_range(bin),
-    prepared=prep.subset(bin), **kw)
+    prepared=prep.subset(bin), complete_set_d=prep.complete_set_d, **kw)
 
 def _parallel_merging_stats(i_obs, overall_d_max_min, kw, prep,
     min_size=100000):
@@ -732,6 +781,7 @@ class dataset_statistics(object):
         d_max_min=overall_d_max_min,
         anomalous_probability_plot=True,
         prepared=prep.subset(None),
+        complete_set_d=prep.complete_set_d,
         **kw)
     self.bins = []
     title = "Intensity merging statistics"
@@ -767,6 +817,7 @@ class dataset_statistics(object):
         bin_stats = merging_stats(i_obs.select(sele_unmerged),
           d_max_min=i_obs.binner().bin_d_range(bin),
           prepared=prep.subset(bin),
+          complete_set_d=prep.complete_set_d,
           **kw)
       self.bins.append(bin_stats)
       self.table.add_row(bin_stats.table_data())
