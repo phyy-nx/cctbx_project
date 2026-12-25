@@ -56,10 +56,13 @@ def assign_random_r_free_flags(n_refl, fraction_free, format="cns"):
       result_.set_selected(result, -1)
       result = result_
   elif (format == "ccp4"):
-    result = flex.int()
     flag_max = iround(group_size) - 1
-    for i in range(n_refl):
-      result.append(random.randint(0, flag_max))
+    # exp48: all the flags at once, from a numpy generator seeded from the
+    # random module (so random.seed() still makes them reproducible)
+    import numpy as np
+    rng = np.random.default_rng(random.getrandbits(64))
+    result = flex.int(
+      rng.integers(0, flag_max + 1, size=n_refl).astype(np.int32))
   return result
 
 def assign_r_free_flags_by_shells(n_refl, fraction_free, n_bins):
