@@ -569,15 +569,12 @@ class _SortedAsuArrays(object):
       perm = a.sort_permutation(by_value="packed_indices").as_numpy_array()
       rows = perm[positive[perm]]  # positive rows, in sorted order
       overall = a.select(flex.size_t(rows))
-      by_bin = None
-      offsets = None
+      # exp48: the bin of each sorted row; subset() selects a bin's rows on
+      # demand (a copy of every bin at once doubled the memory)
+      bins = None
       if bin_of_row is not None:
-        b = bin_of_row[rows]
-        order = np.argsort(b, kind="stable")
-        by_bin = overall.select(flex.size_t(order))
-        counts = np.bincount(b, minlength=binner.n_bins_all())
-        offsets = np.concatenate([[0], np.cumsum(counts)])
-      self.views.append((overall, by_bin, offsets))
+        bins = bin_of_row[rows]
+      self.views.append((overall, bins, None))
     # exp48: the complete set to the overall d_min, once: merging_stats
     # counts the expected reflections of each bin in it (complete_set_d)
     # instead of generating the complete set to each bin's d_min
@@ -599,14 +596,14 @@ class _SortedAsuArrays(object):
   def subset(self, bin=None):
     """bin: a binner bin number, or None for all observations."""
     result = []
-    for overall, by_bin, offsets in self.views:
+    import numpy as np
+    for overall, bins, _ in self.views:
       if overall is None:
         result.append(None)
       elif bin is None:
         result.append(overall)
       else:
-        i0, i1 = int(offsets[bin]), int(offsets[bin + 1])
-        result.append(by_bin.select(flex.size_t_range(i0, i1)))
+        result.append(overall.select(flex.size_t(np.flatnonzero(bins == bin))))
     return tuple(result)
 
 def _count_complete_set(complete_set_d, array_d_min, d_min, d_max):
