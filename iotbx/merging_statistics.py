@@ -605,6 +605,11 @@ def _parallel_merging_stats(i_obs, overall_d_max_min, kw, prep,
     nproc = len(os.sched_getaffinity(0))
   except AttributeError:
     nproc = multiprocessing.cpu_count()
+  # The overall statistics take as long as all bins together, so more than a
+  # few workers cannot shorten the wall time, while every extra fork of a
+  # large parent costs page-table copies and copy-on-write faults (36GK
+  # dials.scale, 17 GB: sys 76 -> 32 s with fewer forks).
+  nproc = min(nproc, 4)
   env = os.environ.get("IOTBX_MERGING_STATS_NPROC")
   if env:
     nproc = int(env)
