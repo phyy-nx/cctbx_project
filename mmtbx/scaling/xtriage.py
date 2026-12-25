@@ -765,20 +765,30 @@ class xtriage_analyses(mmtbx.scaling.xtriage_analysis):
         ).show(out=text_out)
     # completeness summary
     self.data_summary.show(out=text_out)
-    if merging_stats_future is not None:
-      try :
-        self.merging_stats = merging_stats_future.result()
-      except Exception as e :
-        print("WARNING: calculation of merging statistics failed", file=text_out)
-        print("  error: %s" % str(e), file=text_out)
     # Anomalous signal
+    # exp48: with merging statistics computing in a forked process (silent
+    # output only, so the order of the output does not matter), collect them
+    # and do the anomalous analysis that needs them last, after the Wilson
+    # and twinning analyses
+    miller_obs_anomalous = miller_obs
+    def _merging_stats_and_anomalous():
+      if merging_stats_future is not None:
+        try :
+          self.merging_stats = merging_stats_future.result()
+        except Exception as e :
+          print("WARNING: calculation of merging statistics failed",
+            file=text_out)
+          print("  error: %s" % str(e), file=text_out)
+      self.anomalous_info = None
+      if miller_obs_anomalous.anomalous_flag():
+        self.anomalous_info = data_statistics.anomalous(
+          miller_array=miller_obs_anomalous,
+          merging_stats=self.merging_stats,
+          plan_sad_experiment_stats=self.plan_sad_experiment_stats).show(
+            out=text_out)
     self.anomalous_info = None
-    if miller_obs.anomalous_flag():
-      self.anomalous_info = data_statistics.anomalous(
-        miller_array=miller_obs,
-        merging_stats=self.merging_stats,
-        plan_sad_experiment_stats=self.plan_sad_experiment_stats).show(
-          out=text_out)
+    if merging_stats_future is None:
+      _merging_stats_and_anomalous()
     # Wilson statistics
     self.wilson_scaling = data_statistics.wilson_scaling(
       miller_array=miller_obs,
@@ -872,6 +882,9 @@ class xtriage_analyses(mmtbx.scaling.xtriage_analysis):
         miller_ref,
         miller_obs,
         file_name=params.scaling.input.xray_data.file_name)
+
+    if merging_stats_future is not None:
+      _merging_stats_and_anomalous()
 
   def _show_impl(self, out):
     self.data_summary.show(out)
