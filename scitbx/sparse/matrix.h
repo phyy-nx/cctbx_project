@@ -144,6 +144,10 @@ public:
     SCITBX_ASSERT(i + b.n_rows() <= n_rows())(i)(b.n_rows())(n_rows());
     SCITBX_ASSERT(j + b.n_cols() <= n_cols())(j)(b.n_cols())(n_cols());
     for (int jj=0; jj<b.n_cols(); ++jj) {
+      // exp48: an empty target column takes the (compacted) source column
+      // with shifted row indices directly: same result, no per-element
+      // records to sort in compact()
+      if (column[j + jj].assign_shifted_if_empty(b.col(jj), i)) continue;
       for (const_row_iterator p=b.col(jj).begin(); p != b.col(jj).end(); ++p)
       {
         index_type ii = p.index();

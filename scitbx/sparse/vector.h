@@ -440,6 +440,22 @@ public:
   /// Whether this has been compacted
   bool is_compact() const { return sorted; }
 
+  /// exp48: if this vector holds no elements, make it the compacted vector
+  /// u with every index shifted by offset (indices stay increasing and
+  /// unique, so the result is compact) and return true; otherwise leave this
+  /// unchanged and return false.
+  bool assign_shifted_if_empty(vector const &u, index_type offset) {
+    if (!elements.empty()) return false;
+    u.compact();
+    elements.reserve(u.elements.size());
+    for (std::size_t k = 0; k < u.elements.size(); ++k) {
+      elements.push_back(element(u.elements[k].index() + offset,
+                                 u.elements[k].value()));
+    }
+    sorted = true;
+    return true;
+  }
+
   /// Perform summation and removal of duplicate indices, and sort indices.
   /** The record which was input last is kept in case of duplicate assignment.
   Return this object, for convenient chaining of operations. */
