@@ -3,8 +3,68 @@
 
 #include <scitbx/array_family/shared.h>
 #include <scitbx/error.h>
+#include <scitbx/omp_fork_guard.h>
+#include <type_traits>
 
 namespace scitbx { namespace af {
+
+  namespace detail {
+    // exp48: selections of plain (trivially copyable) elements write into an
+    // uninitialised result; large index gathers check all indices in one
+    // pass and then gather in parallel.
+    template <typename ElementType,
+              bool Plain = std::is_trivially_copyable<ElementType>::value
+                           && std::is_trivially_destructible<ElementType>::value>
+    struct plain_select {
+      template <typename UnsignedType>
+      static bool by_index(const_ref<ElementType> const&,
+                           const_ref<UnsignedType> const&,
+                           shared<ElementType>&) { return false; }
+      static bool by_flags(const_ref<ElementType> const&,
+                           const_ref<bool> const&,
+                           std::size_t,
+                           shared<ElementType>&) { return false; }
+    };
+
+    template <typename ElementType>
+    struct plain_select<ElementType, true> {
+      template <typename UnsignedType>
+      static bool by_index(const_ref<ElementType> const& self,
+                           const_ref<UnsignedType> const& indices,
+                           shared<ElementType>& out) {
+        long n = (long)indices.size();
+        if (n < (1L << 16)) return false;
+        std::size_t sz = self.size();
+        const UnsignedType* idx = indices.begin();
+        bool bad = false;
+        for (long i = 0; i < n; i++) bad |= !((std::size_t)idx[i] < sz);
+        SCITBX_ASSERT(!bad);
+        shared<ElementType> result(
+          indices.size(), init_functor_null<ElementType>());
+        ElementType* r = result.begin();
+        const ElementType* src = self.begin();
+#if defined(_OPENMP)
+        bool par = n >= (1L << 20) && omp_fork_safe();
+#pragma omp parallel for schedule(static) if (par)
+#endif
+        for (long i = 0; i < n; i++) r[i] = src[idx[i]];
+        out = result;
+        return true;
+      }
+      static bool by_flags(const_ref<ElementType> const& self,
+                           const_ref<bool> const& flags,
+                           std::size_t n,
+                           shared<ElementType>& out) {
+        shared<ElementType> result(n, init_functor_null<ElementType>());
+        ElementType* r = result.begin();
+        for (std::size_t i = 0; i < flags.size(); i++) {
+          if (flags[i]) *r++ = self[i];
+        }
+        out = result;
+        return true;
+      }
+    };
+  }
 
   template <
     typename ElementType,
@@ -16,6 +76,12 @@ namespace scitbx { namespace af {
     bool reverse=false)
   {
     if (!reverse) {
+      {
+        shared<ElementType> fast;
+        if (detail::plain_select<ElementType>::by_index(self, indices, fast)) {
+          return fast;
+        }
+      }
       shared<ElementType> result((reserve(indices.size())));
       for(std::size_t i=0;i<indices.size();i++) {
         SCITBX_ASSERT(indices[i] < self.size());
@@ -44,6 +110,12 @@ namespace scitbx { namespace af {
     SCITBX_ASSERT(flags.size() == self.size());
     std::size_t n = 0;
     for(std::size_t i=0;i<flags.size();i++) if (flags[i]) n++;
+    {
+      shared<ElementType> fast;
+      if (detail::plain_select<ElementType>::by_flags(self, flags, n, fast)) {
+        return fast;
+      }
+    }
     shared<ElementType> result((reserve(n)));
     for(std::size_t i=0;i<flags.size();i++) {
       if (flags[i]) result.push_back(self[i]);
