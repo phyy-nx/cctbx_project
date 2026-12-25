@@ -5733,6 +5733,8 @@ class array(set):
     assert self.is_xray_intensity_array()
     if presorted:
       tmp_array = self.merge_equivalents(presorted=True).array()
+      if tmp_array.sigmas() is not None:
+        return tmp_array._r_anom_from_merged_pairs()
     else:
       tmp_array = self.customized_copy(
         anomalous_flag=True).map_to_asu()
@@ -5744,6 +5746,39 @@ class array(set):
     i_mean = tmp_array.average_bijvoet_mates().common_set(other=d_ano)
     numerator = flex.sum(flex.abs(d_ano.data()))
     denominator = flex.sum(flex.abs(i_mean.data()))
+    assert (denominator > 0)
+    return numerator / denominator
+
+  def _r_anom_from_merged_pairs(self, sigma_dynamic_range=1e-6):
+    """exp48: r_anom of a merged anomalous array in the asu, from its Bijvoet
+    pairs directly: the mean of a pair is the weighted (1/sigma^2) mean that
+    average_bijvoet_mates (merge_equivalents) gives, over the members with
+    sigma > sigma_dynamic_range * the larger sigma (0 if none)."""
+    asu, matches = self.match_bijvoet_mates()
+    pairs = matches.pairs()
+    if pairs.size() == 0:
+      raise AssertionError("no Bijvoet pairs")
+    ip = asu.data().select(pairs.column(0))
+    im = asu.data().select(pairs.column(1))
+    sp = asu.sigmas().select(pairs.column(0))
+    sm = asu.sigmas().select(pairs.column(1))
+    numerator = flex.sum(flex.abs(ip - im))
+    smax = sm.deep_copy()
+    p_larger = sp > sm
+    smax.set_selected(p_larger, sp.select(p_larger))
+    threshold = smax * sigma_dynamic_range
+    use_p = sp > threshold
+    use_m = sm > threshold
+    wp = flex.double(sp.size(), 0)
+    wm = flex.double(sm.size(), 0)
+    wp.set_selected(use_p, 1 / flex.pow2(sp.select(use_p)))
+    wm.set_selected(use_m, 1 / flex.pow2(sm.select(use_m)))
+    wsum = wp + wm
+    nonzero = wsum > 0
+    mean = flex.double(ip.size(), 0)
+    mean.set_selected(nonzero, ((wp * ip + wm * im).select(nonzero)
+      / wsum.select(nonzero)))
+    denominator = flex.sum(flex.abs(mean))
     assert (denominator > 0)
     return numerator / denominator
 
