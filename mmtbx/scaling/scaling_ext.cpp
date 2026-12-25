@@ -280,6 +280,14 @@ namespace {
          arg("d_star_sq_array"),
          arg("kernel_width")));
 
+    def("kernel_normalisation_moments",
+        absolute_scaling::kernel_normalisation_moments<double>,
+        (arg("d_star_sq_hkl"),
+         arg("I_hkl"),
+         arg("epsilon"),
+         arg("d_star_sq_array"),
+         arg("kernel_width")));
+
 
     //outlier detection
     wrap_outlier();

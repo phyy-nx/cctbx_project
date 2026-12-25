@@ -1017,28 +1017,19 @@ class kernel_normalisation(object):
     ## Now get the average intensity please
     ##
     ## This step can be reasonably time consuming
-    self.mean_I_array = scaling.kernel_normalisation(
+    # exp48: the three kernel averages from one pass of the weights
+    moments = scaling.kernel_normalisation_moments(
       d_star_sq_hkl = d_star_sq_hkl,
       I_hkl = I_obs,
       epsilon = epsilons,
       d_star_sq_array = self.d_star_sq_array,
       kernel_width = self.kernel_width
       )
-    self.var_I_array = scaling.kernel_normalisation(
-      d_star_sq_hkl = d_star_sq_hkl,
-      I_hkl = I_obs*I_obs,
-      epsilon = epsilons*epsilons,
-      d_star_sq_array = self.d_star_sq_array,
-      kernel_width = self.kernel_width
-      )
+    nb = self.d_star_sq_array.size()
+    self.mean_I_array = moments[0:nb]
+    self.var_I_array = moments[nb:2*nb]
     self.var_I_array = self.var_I_array - self.mean_I_array*self.mean_I_array
-    self.weight_sum = self.var_I_array = scaling.kernel_normalisation(
-      d_star_sq_hkl = d_star_sq_hkl,
-      I_hkl = I_obs*0.0+1.0,
-      epsilon = epsilons*0.0+1.0,
-      d_star_sq_array = self.d_star_sq_array,
-      kernel_width = self.kernel_width
-      )
+    self.weight_sum = self.var_I_array = moments[2*nb:3*nb]
     eps = 1e-16 # XXX Maybe this should be larger?
     self.bin_selection = (self.mean_I_array > eps)
     sel_pos = self.bin_selection.iselection()

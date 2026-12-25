@@ -791,19 +791,31 @@ namespace absolute_scaling{
 
     scitbx::af::shared<FloatType> norma_I_array(d_star_sq_array.size(),0);
     scitbx::af::shared<FloatType> weights_array(d_star_sq_array.size(),0);
-    FloatType x,dx,tmp_norm,result;
+    FloatType tmp_norm;
     FloatType eps=1E-8;
 
     // Use a simple kernel for binning purposes
-    for (unsigned jj=0;jj<d_star_sq_hkl.size();jj++){
-      x = d_star_sq_hkl[jj];
-      for (unsigned ii=0 ;ii<d_star_sq_array.size();ii++){
-        dx = x-d_star_sq_array[ii];
-        dx = (dx*dx)/(2.0*kernel_width*kernel_width);
-        result = std::exp(-dx);
-        weights_array[ii] +=  result;
-        norma_I_array[ii] +=  I_hkl[jj]*result/epsilon_hkl[jj];
+    // exp48: bins outermost, so that each bin's sum over the reflections
+    // (with exp) vectorises; I/epsilon is formed once
+    const std::size_t n = d_star_sq_hkl.size();
+    std::vector<FloatType> i_over_eps(n);
+    for (std::size_t jj = 0; jj < n; jj++) {
+      i_over_eps[jj] = I_hkl[jj] / epsilon_hkl[jj];
+    }
+    const FloatType inv_two_w2 = 1.0 / (2.0 * kernel_width * kernel_width);
+    const FloatType* xs = d_star_sq_hkl.begin();
+    const FloatType* ie = &i_over_eps[0];
+    for (std::size_t ii = 0; ii < d_star_sq_array.size(); ii++) {
+      const FloatType c = d_star_sq_array[ii];
+      FloatType wsum = 0, isum = 0;
+      for (std::size_t jj = 0; jj < n; jj++) {
+        const FloatType dx = xs[jj] - c;
+        const FloatType result = std::exp(-(dx * dx) * inv_two_w2);
+        wsum += result;
+        isum += ie[jj] * result;
       }
+      weights_array[ii] = wsum;
+      norma_I_array[ii] = isum;
     }
     // Now we just have to 'normalise' via the weights we have obtained
 
@@ -823,6 +835,57 @@ namespace absolute_scaling{
 
 
 
+
+  // exp48: the three kernel averages that the Python kernel_normalisation
+  // class needs (of I/epsilon, of I^2/epsilon^2 and of 1), from one pass of
+  // the Gaussian weights. Each bin is summed serially, so the result does not
+  // depend on the threads; the bins are spread over OpenMP threads.
+  template <typename FloatType>
+  scitbx::af::shared<FloatType>
+  kernel_normalisation_moments(
+    scitbx::af::const_ref<FloatType> const& d_star_sq_hkl,
+    scitbx::af::const_ref<FloatType> const& I_hkl,
+    scitbx::af::const_ref<FloatType> const& epsilon_hkl,
+    scitbx::af::const_ref<FloatType> const& d_star_sq_array,
+    FloatType const& kernel_width)
+  {
+    SCITBX_ASSERT(d_star_sq_hkl.size() == I_hkl.size() );
+    SCITBX_ASSERT(d_star_sq_hkl.size() == epsilon_hkl.size() );
+    const std::size_t n = d_star_sq_hkl.size();
+    const std::size_t nb = d_star_sq_array.size();
+    std::vector<FloatType> ie(n), ie2(n);
+    for (std::size_t jj = 0; jj < n; jj++) {
+      ie[jj] = I_hkl[jj] / epsilon_hkl[jj];
+      ie2[jj] = (I_hkl[jj] * I_hkl[jj])
+                / (epsilon_hkl[jj] * epsilon_hkl[jj]);
+    }
+    // laid out as [mean (nb), mean of squares (nb), normalised weight (nb)]
+    scitbx::af::shared<FloatType> result(3 * nb, 0);
+    FloatType* out = result.begin();
+    const FloatType inv_two_w2 = 1.0 / (2.0 * kernel_width * kernel_width);
+    const FloatType* xs = d_star_sq_hkl.begin();
+    const FloatType* pie = &ie[0];
+    const FloatType* pie2 = &ie2[0];
+    const FloatType eps = 1E-8;
+    const bool par = n * nb >= (1u << 18) && scitbx::omp_fork_safe();
+#pragma omp parallel for schedule(dynamic, 1) if (par)
+    for (long ii = 0; ii < (long)nb; ii++) {
+      const FloatType c = d_star_sq_array[ii];
+      FloatType wsum = 0, isum = 0, i2sum = 0;
+      for (std::size_t jj = 0; jj < n; jj++) {
+        const FloatType dx = xs[jj] - c;
+        const FloatType w = std::exp(-(dx * dx) * inv_two_w2);
+        wsum += w;
+        isum += pie[jj] * w;
+        i2sum += pie2[jj] * w;
+      }
+      const FloatType norm = wsum <= eps ? eps : wsum;
+      out[ii] = isum / norm;
+      out[nb + ii] = i2sum / norm;
+      out[2 * nb + ii] = wsum / norm;
+    }
+    return result;
+  }
 
 }}}  // namespace mmtbx::scaling::absolute_scaling
 #endif // MMTBX_SCALING_ABSOLUTE_SCALING_H
