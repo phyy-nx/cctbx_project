@@ -7,6 +7,7 @@ from cctbx import miller
 from cctbx import sgtbx
 from libtbx import table_utils
 import math
+import numpy as np
 from six.moves import zip
 
 # name     hkl selector  condition
@@ -500,6 +501,41 @@ for the number of violations in the non-absent class.
 
     return total_score,absent_class_violations, not_absent_class_violations
 
+  # exp48: per-reflection arrays for check_conditions
+  def _hkl_array(self):
+    if getattr(self, "_hkl_np", None) is None:
+      self._hkl_np = np.array(
+        self.miller_array.indices().as_vec3_double(), dtype=float
+      ).reshape(-1, 3)
+    return self._hkl_np
+
+  def _centric_array(self):
+    if getattr(self, "_centric_np", None) is None:
+      self._centric_np = np.array(
+        self.miller_array.centric_flags().data(), dtype=bool)
+    return self._centric_np
+
+  def _isig_arrays(self, abs_lower_i_threshold):
+    i = np.array(self.miller_array.data(), dtype=float)
+    sigi = np.array(self.miller_array.sigmas(), dtype=float)
+    small = np.abs(i) < abs_lower_i_threshold
+    sigi = np.where(small, np.maximum(sigi, abs_lower_i_threshold), sigi)
+    return i, sigi, i / sigi
+
+  def _check_arrays(self, abs_type):
+    """The mask and condition tests of absences.check for every reflection"""
+    hkl = self._hkl_array()
+    mask, condition = self.abs_check.lib[abs_type]
+    mc = np.ones(hkl.shape[0], dtype=bool)
+    for k, m in enumerate(mask):
+      if m is not None:
+        mc &= hkl[:, k] == m
+    x = hkl[:, 0] * condition[0] + hkl[:, 1] * condition[1] + \
+      hkl[:, 2] * condition[2]
+    z = 0.5 * (np.tanh(self.abs_check.mult * np.cos(x * 2.0 * math.pi)) + 1)
+    cc = z > self.abs_check.threshold
+    return mc, cc
+
   def check_conditions(self,abs_lower_i_threshold=1e-6):
     table_labels = ('Operator',
       "# expected systematic absences",
@@ -533,33 +569,37 @@ for the number of violations in the non-absent class.
 
         score = 0
 
-        for hkl, centric_flag, i, sigi in zip(self.miller_array.indices(), self.miller_array.centric_flags(), self.miller_array.data(), self.miller_array.sigmas() ):
-          mc, cc = self.abs_check.check(condition,hkl, return_bool=True)
-          if abs(i) < abs_lower_i_threshold:
-            sigi=max(sigi,abs_lower_i_threshold)
-          if mc: # mask checks out
-            if cc: # not absent
-              n_n_abs += 1
-              isi_n_abs += i/sigi
-              i_n_abs   += i
-              # should be present. flag if not significant
-              if i/sigi < self.cut:
-                n_n_abs_viol += 1
-              score += likelihood(i,sigi,centric_flag[1],self.sigma_inflation)
-            else: #absent
-              n_abs += 1
-              isi_abs += i/sigi
-              i_abs   += i
-              # should be absent: flag if significant
-              if i/sigi > self.cut:
-                n_abs_viol += 1
-              score += likelihood( i,sigi,None)
+        # exp48: the mask and condition tests, the counts and the sums with
+        # numpy over all the reflections; the likelihoods (only for the
+        # reflections the mask selects, in order) as before
+        mc_all, cc_all = self._check_arrays(condition)
+        i_all, sigi_all, isig_all = self._isig_arrays(abs_lower_i_threshold)
+        sel_n_abs = mc_all & cc_all
+        sel_abs = mc_all & ~cc_all
+        sel_tot = ~mc_all
+        n_n_abs = int(sel_n_abs.sum())
+        n_abs = int(sel_abs.sum())
+        n_tot = int(sel_tot.sum())
+        n_n_abs_viol = int((isig_all[sel_n_abs] < self.cut).sum())
+        n_abs_viol = int((isig_all[sel_abs] > self.cut).sum())
+        n_tot_viol = int((isig_all[sel_tot] < self.cut).sum())
+        if n_n_abs:
+          isi_n_abs = float(isig_all[sel_n_abs].sum())
+          i_n_abs = float(i_all[sel_n_abs].sum())
+        if n_abs:
+          isi_abs = float(isig_all[sel_abs].sum())
+          i_abs = float(i_all[sel_abs].sum())
+        if n_tot:
+          isi_tot = float(isig_all[sel_tot].sum())
+          i_tot = float(i_all[sel_tot].sum())
+        centric = self._centric_array()
+        for j in np.flatnonzero(mc_all):
+          i = float(i_all[j])
+          sigi = float(sigi_all[j])
+          if cc_all[j]:
+            score += likelihood(i, sigi, bool(centric[j]), self.sigma_inflation)
           else:
-            n_tot +=1
-            isi_tot += i/sigi
-            i_tot += i
-            if i/sigi <  self.cut:
-              n_tot_viol += 1
+            score += likelihood(i, sigi, None)
         if n_abs > 0:
           isi_abs   = isi_abs/n_abs
           i_abs   = i_abs/n_abs
