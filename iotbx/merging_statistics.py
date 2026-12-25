@@ -226,7 +226,9 @@ class merging_stats(object):
     self.n_neg_sigmas = non_negative_sel.count(False)
     positive_sel = array.sigmas() > 0
     self.n_zero_sigmas = positive_sel.count(False) - self.n_neg_sigmas
-    array = array.select(positive_sel)
+    if prepared is None:
+      # exp48: the prepared arrays are already the positive-sigma subset
+      array = array.select(positive_sel)
     # calculate CC(anom) first, because the default behavior is to switch to
     # non-anomalous data for the rest of the analyses
     if prepared is not None:
